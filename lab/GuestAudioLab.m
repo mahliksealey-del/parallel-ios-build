@@ -41,6 +41,7 @@ static UIWindow *window(void){
     for(UIScene *s in UIApplication.sharedApplication.connectedScenes)
         if(s.activationState==UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class])
             for(UIWindow *w in ((UIWindowScene *)s).windows) if(w.isKeyWindow) return w;
+    for(UIWindow *w in UIApplication.sharedApplication.windows) if(w.isKeyWindow) return w;
     return nil;
 }
 @interface AudioLabPanel:NSObject
