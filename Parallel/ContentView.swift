@@ -24,7 +24,8 @@ struct ContentView: View {
     @State private var fullScreenSelection: VideoFocusSelection?
     @State private var fullScreenDisplayingSlot: Int?
     @State private var metronomeExpanded = false
-    @State private var psychoExpanded = false
+    @State private var showingPsychoWorkspace = false
+    @State private var psychoWorkspaceTab = 0
     @State private var channelTrims: [Double] = Array(repeating: 1, count: 7)
     @State private var mutedChannels: Set<Int> = []
     @State private var soloChannels: Set<Int> = []
@@ -150,11 +151,11 @@ struct ContentView: View {
                 Section {
                     HStack {
                         Button {
-                            withAnimation { psychoExpanded.toggle() }
+                            showingPsychoWorkspace = true
                         } label: {
                             HStack {
                                 Label("Psychoacoustics", systemImage: "waveform")
-                                Image(systemName: psychoExpanded ? "chevron.up" : "chevron.down")
+                                Image(systemName: "chevron.right")
                             }
                         }
                         .accessibilityIdentifier("psychoacoustic-accordion")
@@ -166,7 +167,167 @@ struct ContentView: View {
                         .accessibilityIdentifier("psychoacoustic-quick-transport")
                     }
                 }
-                if psychoExpanded {
+                if let error = psychoacoustic.errorMessage {
+                    Section("Psychoacoustic audio problem") {
+                        Text(error).foregroundStyle(.red)
+                    }
+                }
+
+                if let error = model.errorMessage {
+                    Section("Audio problem") {
+                        Text(error).foregroundStyle(.red)
+                        Button("Retry") { model.retry() }
+                    }
+                }
+            }
+            // A numeric BPM keyboard should never pin the Form to a focused
+            // text field while live clock labels keep refreshing.
+            .scrollDismissesKeyboard(.interactively)
+            // One observer stays active whether the psychoacoustic workspace
+            // is open or the Mini Mixer sheet is showing.
+            .onChange(of: psychoacoustic.whiteNoise) { _ in psychoacoustic.applyLayers() }
+            .onChange(of: psychoacoustic.pinkNoise) { _ in psychoacoustic.applyLayers() }
+            .onChange(of: psychoacoustic.brownNoise) { _ in psychoacoustic.applyLayers() }
+            .navigationTitle("Parallel")
+            .fullScreenCover(item: $fullScreenSelection, onDismiss: {
+                fullScreenDisplayingSlot = nil
+            }) { selection in
+                FullScreenVideoViewer(
+                    videos: videos, selectedSlot: selection.slot,
+                    onSelectionChange: { next in fullScreenDisplayingSlot = next }
+                )
+            }
+            .sheet(isPresented: $showingPsychoWorkspace) { psychoWorkspace }
+            .sheet(isPresented: $showingMiniMixer) {
+                NavigationStack {
+                    Form {
+                        Section("Parallel-owned audio") {
+                            ForEach(0..<7, id: \.self) { index in
+                                VStack(alignment: .leading, spacing: 7) {
+                                    HStack {
+                                        Text(Self.channelName(index)).font(.headline)
+                                        Spacer()
+                                        Button(mutedChannels.contains(index) ? "Unmute" : "Mute") {
+                                            if mutedChannels.contains(index) {
+                                                mutedChannels.remove(index)
+                                            } else {
+                                                mutedChannels.insert(index)
+                                            }
+                                            applyMiniMixer()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityIdentifier("mixer-mute-\(index)")
+                                        Button(soloChannels.contains(index) ? "Unsolo" : "Solo") {
+                                            if soloChannels.contains(index) {
+                                                soloChannels.remove(index)
+                                            } else {
+                                                soloChannels.insert(index)
+                                            }
+                                            applyMiniMixer()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityIdentifier("mixer-solo-\(index)")
+                                    }
+                                    Slider(value: Binding(
+                                        get: { channelTrims[index] },
+                                        set: { value in
+                                            channelTrims[index] = value
+                                            applyMiniMixer()
+                                        }
+                                    ), in: 0...1)
+                                        .accessibilityLabel("\(Self.channelName(index)) trim")
+                                        .accessibilityIdentifier("mixer-trim-\(index)")
+                                    Text("Trim \(Int(channelTrims[index] * 100))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Section("Procedural noise layers") {
+                            Text("Live independent white, pink and brown layers. All mix into the psychoacoustic source, not a separate AVPlayer.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            noiseSlider("White noise", value: $psychoacoustic.whiteNoise)
+                            noiseSlider("Pink noise", value: $psychoacoustic.pinkNoise)
+                            noiseSlider("Brown noise", value: $psychoacoustic.brownNoise)
+                            Text("Changing a research-reference program's noise produces a modified experimental stimulus.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Section {
+                            Text("These controls affect only Parallel's five videos, metronome and generated psychoacoustics. No third-party app volume or unmeasured master level is represented.")
+                                .font(.footnote)
+                        }
+                    }
+                    .navigationTitle("Mini Mixer")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingMiniMixer = false }
+                        }
+                    }
+                    .onAppear(perform: applyMiniMixer)
+                }
+            }
+        }
+    }
+
+    private var psychoWorkspace: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(psychoacoustic.isPlaying ? "Playing" : "Stopped")
+                            .font(.headline)
+                        if let remaining = psychoacoustic.remainingSeconds {
+                            Text(Self.formatCountdown(remaining))
+                                .font(.caption.monospacedDigit())
+                        } else {
+                            Text("\(Int(psychoacoustic.beatHz)) Hz · \(Int(psychoacoustic.gain * 100))% level")
+                                .font(.caption)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(psychoacoustic.isPlaying ? "Stop" : "Play") {
+                        psychoacoustic.togglePlayback()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("psycho-workspace-transport")
+                }
+                .padding()
+                if let error = psychoacoustic.errorMessage {
+                    Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal)
+                }
+                TabView(selection: $psychoWorkspaceTab) {
+                    psychoSoundPage
+                        .tabItem { Label("Sound", systemImage: "waveform") }
+                        .tag(0)
+                    psychoProgramsPage
+                        .tabItem { Label("Programs", systemImage: "list.bullet.rectangle") }
+                        .tag(1)
+                    psychoPresetsPage
+                        .tabItem { Label("Presets", systemImage: "bookmark") }
+                        .tag(2)
+                    psychoNoisePage
+                        .tabItem { Label("Noise", systemImage: "waveform.path") }
+                        .tag(3)
+                    psychoSessionPage
+                        .tabItem { Label("Session", systemImage: "timer") }
+                        .tag(4)
+                }
+            }
+            .navigationTitle("Psychoacoustics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showingPsychoWorkspace = false }
+                }
+            }
+        }
+    }
+
+    private var psychoSoundPage: some View {
+        Form {
                 Section("PsychoacousticEngine") {
                     Text("Works with wired headphones, Bluetooth speakers/headsets and car audio. True binaural ear separation requires stereo headphones; car or mono playback may not produce a binaural illusion. No medical effects are implied.")
                         .font(.footnote)
@@ -246,12 +407,6 @@ struct ContentView: View {
                                    ? "Playing in stereo headphones" : "Stopped")
                 }
 
-                Section("Experimental listening programs") {
-                    PsychoacousticProgramEditor(psychoacoustic: psychoacoustic)
-                }
-                Section("My psychoacoustic presets") {
-                    PsychoacousticSoundPresetEditor(psychoacoustic: psychoacoustic)
-                }
                 Section("Scientific evidence") {
                     Button {
                         if let destination = URL(string:
@@ -268,6 +423,30 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var psychoProgramsPage: some View {
+        Form {
+                Section("Experimental listening programs") {
+                    PsychoacousticProgramEditor(psychoacoustic: psychoacoustic)
+                }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var psychoPresetsPage: some View {
+        Form {
+                Section("My psychoacoustic presets") {
+                    PsychoacousticSoundPresetEditor(psychoacoustic: psychoacoustic)
+                }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var psychoNoisePage: some View {
+        Form {
                 Section("Procedural noise layers") {
                     noiseSlider("White noise", value: $psychoacoustic.whiteNoise)
                     noiseSlider("Pink noise", value: $psychoacoustic.pinkNoise)
@@ -277,6 +456,12 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var psychoSessionPage: some View {
+        Form {
                 Section("Presets and session") {
                     HStack {
                         Button("Focus") { psychoacoustic.applyPreset(.focus) }
@@ -332,109 +517,8 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                }
-
-                if let error = psychoacoustic.errorMessage {
-                    Section("Psychoacoustic audio problem") {
-                        Text(error).foregroundStyle(.red)
-                    }
-                }
-
-                if let error = model.errorMessage {
-                    Section("Audio problem") {
-                        Text(error).foregroundStyle(.red)
-                        Button("Retry") { model.retry() }
-                    }
-                }
-            }
-            // A numeric BPM keyboard should never pin the Form to a focused
-            // text field while live clock labels keep refreshing.
-            .scrollDismissesKeyboard(.interactively)
-            // One observer stays active whether the psychoacoustic accordion
-            // is expanded or the Mini Mixer sheet is showing.
-            .onChange(of: psychoacoustic.whiteNoise) { _ in psychoacoustic.applyLayers() }
-            .onChange(of: psychoacoustic.pinkNoise) { _ in psychoacoustic.applyLayers() }
-            .onChange(of: psychoacoustic.brownNoise) { _ in psychoacoustic.applyLayers() }
-            .navigationTitle("Parallel")
-            .fullScreenCover(item: $fullScreenSelection, onDismiss: {
-                fullScreenDisplayingSlot = nil
-            }) { selection in
-                FullScreenVideoViewer(
-                    videos: videos, selectedSlot: selection.slot,
-                    onSelectionChange: { next in fullScreenDisplayingSlot = next }
-                )
-            }
-            .sheet(isPresented: $showingMiniMixer) {
-                NavigationStack {
-                    Form {
-                        Section("Parallel-owned audio") {
-                            ForEach(0..<7, id: \.self) { index in
-                                VStack(alignment: .leading, spacing: 7) {
-                                    HStack {
-                                        Text(Self.channelName(index)).font(.headline)
-                                        Spacer()
-                                        Button(mutedChannels.contains(index) ? "Unmute" : "Mute") {
-                                            if mutedChannels.contains(index) {
-                                                mutedChannels.remove(index)
-                                            } else {
-                                                mutedChannels.insert(index)
-                                            }
-                                            applyMiniMixer()
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .accessibilityIdentifier("mixer-mute-\(index)")
-                                        Button(soloChannels.contains(index) ? "Unsolo" : "Solo") {
-                                            if soloChannels.contains(index) {
-                                                soloChannels.remove(index)
-                                            } else {
-                                                soloChannels.insert(index)
-                                            }
-                                            applyMiniMixer()
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .accessibilityIdentifier("mixer-solo-\(index)")
-                                    }
-                                    Slider(value: Binding(
-                                        get: { channelTrims[index] },
-                                        set: { value in
-                                            channelTrims[index] = value
-                                            applyMiniMixer()
-                                        }
-                                    ), in: 0...1)
-                                        .accessibilityLabel("\(Self.channelName(index)) trim")
-                                        .accessibilityIdentifier("mixer-trim-\(index)")
-                                    Text("Trim \(Int(channelTrims[index] * 100))%")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        Section("Procedural noise layers") {
-                            Text("Live independent white, pink and brown layers. All mix into the psychoacoustic source, not a separate AVPlayer.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            noiseSlider("White noise", value: $psychoacoustic.whiteNoise)
-                            noiseSlider("Pink noise", value: $psychoacoustic.pinkNoise)
-                            noiseSlider("Brown noise", value: $psychoacoustic.brownNoise)
-                            Text("Changing a research-reference program's noise produces a modified experimental stimulus.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        Section {
-                            Text("These controls affect only Parallel's five videos, metronome and generated psychoacoustics. No third-party app volume or unmeasured master level is represented.")
-                                .font(.footnote)
-                        }
-                    }
-                    .navigationTitle("Mini Mixer")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingMiniMixer = false }
-                        }
-                    }
-                    .onAppear(perform: applyMiniMixer)
-                }
-            }
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private static func channelName(_ index: Int) -> String {
