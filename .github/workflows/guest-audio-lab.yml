@@ -1,0 +1,48 @@
+name: Guest Audio Qualification Lab
+on:
+  push:
+    branches: [lab/guest-audio-qualification-2026-12-15]
+    paths: ['lab/**', '.github/workflows/guest-audio-lab.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Compile standalone iPhone guest probe and fixture
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          mkdir -p out/Payload/GuestAudioFixture.app
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -fblocks -dynamiclib -framework Foundation -framework UIKit -framework AVFoundation -framework QuartzCore -install_name @rpath/GuestAudioLab.dylib lab/GuestAudioLab.m -o out/GuestAudioLab.dylib
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -framework Foundation -framework UIKit -framework AVFoundation -framework CoreMedia lab/Fixture.m -o out/Payload/GuestAudioFixture.app/GuestAudioFixture
+          python3 - <<'PY'
+          import math, struct, wave, plistlib
+          from pathlib import Path
+          p=Path('out/Payload/GuestAudioFixture.app')
+          info={'CFBundleIdentifier':'com.example.guestgain.lab','CFBundleName':'Guest Audio Fixture','CFBundleDisplayName':'Guest Audio Fixture','CFBundleExecutable':'GuestAudioFixture','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.0','CFBundleVersion':'1','MinimumOSVersion':'16.0','LSRequiresIPhoneOS':True,'UIDeviceFamily':[1],'UILaunchScreen':{},'UIBackgroundModes':['audio']}
+          (p/'Info.plist').write_bytes(plistlib.dumps(info))
+          with wave.open(str(p/'tone.wav'),'wb') as w:
+              w.setparams((1,2,24000,0,'NONE','not compressed'))
+              w.writeframes(b''.join(struct.pack('<h',int(2000*math.sin(2*math.pi*440*i/24000))) for i in range(24000*20)))
+          PY
+          lipo -archs out/GuestAudioLab.dylib | grep -Fx arm64
+          lipo -archs out/Payload/GuestAudioFixture.app/GuestAudioFixture | grep -Fx arm64
+          file out/GuestAudioLab.dylib out/Payload/GuestAudioFixture.app/GuestAudioFixture
+          (cd out && zip -q -r GuestAudioFixture.ipa Payload && shasum -a 256 GuestAudioLab.dylib GuestAudioFixture.ipa > SHA256SUMS.txt)
+          echo "commit=$GITHUB_SHA" > out/provenance.txt
+          xcodebuild -version >> out/provenance.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guest-audio-qualification
+          path: |
+            out/GuestAudioLab.dylib
+            out/GuestAudioFixture.ipa
+            out/SHA256SUMS.txt
+            out/provenance.txt
+          if-no-files-found: error
+          retention-days: 7
