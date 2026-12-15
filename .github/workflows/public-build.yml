@@ -12,6 +12,7 @@ on:
       - feature/parallel-p5-seven-source-fullscreen-2026-11-23
       - fix/parallel-p5-d02-audio-session-2026-11-23
       - fix/parallel-p5-d03-immersive-fullscreen-2026-11-23
+      - candidate/parallel-p6-psychoacoustic-workspace-2026-12-15
 
 permissions:
   contents: read
