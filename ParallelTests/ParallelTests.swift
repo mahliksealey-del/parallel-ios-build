@@ -215,6 +215,30 @@ final class ParallelTests: XCTestCase {
             portTypes: [.bluetoothA2DP], outputChannels: 0))
         XCTAssertFalse(PsychoacousticOutputPolicy.supportsExternalRoute(
             portTypes: [], outputChannels: 2))
+        XCTAssertTrue(PsychoacousticOutputPolicy.supportsExternalRoute(
+            portTypes: [.usbAudio], outputChannels: 2))
+        XCTAssertTrue(PsychoacousticOutputPolicy.supportsExternalRoute(
+            portTypes: [.lineOut], outputChannels: 2))
+        XCTAssertFalse(PsychoacousticOutputPolicy.supportsExternalRoute(
+            portTypes: [.usbAudio], outputChannels: 0))
+        XCTAssertFalse(PsychoacousticOutputPolicy.supportsExternalRoute(
+            portTypes: [.usbAudio, .builtInSpeaker], outputChannels: 2))
+    }
+
+    func testLiveTimelineEditUsesElapsedTimeAndUpdatedDuration() throws {
+        var first = PsychoacousticProgramStage(durationMinutes: 2, beatHz: 10, carrierHz: 240)
+        let second = PsychoacousticProgramStage(durationMinutes: 2, beatHz: 6, carrierHz: 200)
+        let original = PsychoacousticStageTimeline(stages: [first, second])
+        XCTAssertEqual(try XCTUnwrap(original.carriers(elapsed: 30)).left, 240)
+        first.carrierHz = 320
+        first.beatHz = 12
+        first.durationSeconds = 90
+        let revised = PsychoacousticStageTimeline(stages: [first, second])
+        XCTAssertEqual(try XCTUnwrap(revised.carriers(elapsed: 30)).left, 320)
+        XCTAssertEqual(try XCTUnwrap(revised.carriers(elapsed: 30)).beat, 12)
+        XCTAssertEqual(try XCTUnwrap(revised.carriers(elapsed: 100)).left, 200)
+        XCTAssertEqual(PsychoacousticSessionEnvelope.remaining(elapsed: 30,
+            duration: revised.totalSeconds), 180)
     }
 
     func testFullscreenSelectionAndFiveSlotsDoNotActivateAudio() {

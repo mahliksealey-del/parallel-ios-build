@@ -343,7 +343,7 @@ struct ContentView: View {
                     .accessibilityLabel("Left carrier frequency")
                     .disabled(psychoacoustic.selectedProgram != nil)
                     .onChange(of: psychoacoustic.carrierHz) { _ in
-                        if !isDraggingCarrier { psychoacoustic.applyFrequencies() }
+                        if !isDraggingCarrier && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
                     }
 
                     LabeledContent("Binaural difference",
@@ -356,7 +356,7 @@ struct ContentView: View {
                     .accessibilityLabel("Binaural frequency difference")
                     .disabled(psychoacoustic.selectedProgram != nil)
                     .onChange(of: psychoacoustic.beatHz) { _ in
-                        if !isDraggingBeat { psychoacoustic.applyFrequencies() }
+                        if !isDraggingBeat && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
                     }
                     LabeledContent("EEG band analogy",
                                    value: psychoacoustic.bandLabel)
@@ -582,7 +582,6 @@ private struct PsychoacousticProgramEditor: View {
                         }
                     }
                 }
-                .disabled(psychoacoustic.isPlaying)
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("listening-program-\(program.rawValue)")
             }
@@ -591,7 +590,6 @@ private struct PsychoacousticProgramEditor: View {
                     psychoacoustic.chooseExperimentalProgram(nil)
                 }
                 .buttonStyle(.bordered)
-                .disabled(psychoacoustic.isPlaying)
             }
             if psychoacoustic.selectedProgram == .threeStageArc {
                 LabeledContent("Custom sequence duration",
@@ -605,7 +603,6 @@ private struct PsychoacousticProgramEditor: View {
                     Label("Add another stage", systemImage: "plus.circle")
                 }
                 .buttonStyle(.bordered)
-                .disabled(psychoacoustic.isPlaying)
                 .accessibilityIdentifier("listening-stage-add")
                 HStack {
                     TextField("Name this sequence", text: $sequenceName)
@@ -670,7 +667,6 @@ private struct PsychoacousticProgramEditor: View {
                         applyCustomDuration()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(psychoacoustic.isPlaying)
                     .accessibilityIdentifier("listening-duration-distribute")
                     Text("Duration is split to the nearest second; extra seconds go to the first stages. Minimum 10 seconds per stage.")
                         .font(.caption)
@@ -723,134 +719,120 @@ private struct PsychoacousticProgramEditor: View {
 private struct PsychoacousticStageEditor: View {
     @ObservedObject var psychoacoustic: PsychoacousticViewModel
     let stageID: UUID
-    @State private var expanded = false
+    @State private var durationMinutes = ""
+    @State private var durationSeconds = ""
 
     var body: some View {
         if let stage = psychoacoustic.editableStages.first(where: { $0.id == stageID }),
            let index = psychoacoustic.editableStages.firstIndex(where: { $0.id == stageID }) {
-            DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 10) {
-                    TextField("Stage length (seconds)",
-                        value: Binding<Int>(
-                            get: { stage.durationSeconds },
-                            set: { psychoacoustic.updateProgramStage(
-                                id: stageID, durationSeconds: $0) }),
-                        format: .number)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(psychoacoustic.isPlaying)
-                    Picker("Carrier input", selection: Binding<CarrierPitchTuning>(
-                        get: { stage.tuning },
-                        set: { psychoacoustic.updateProgramStage(id: stageID, tuning: $0) }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Stage \(index + 1)").font(.headline)
+                    Spacer()
+                    Text(PsychoacousticViewModel.bandLabel(for: stage.beatHz))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Pitch input", selection: Binding<CarrierPitchTuning>(
+                    get: { stage.tuning },
+                    set: { psychoacoustic.updateProgramStage(id: stageID, tuning: $0) }
+                )) {
+                    Text("Direct Hz").tag(CarrierPitchTuning.manualHz)
+                    Text("Notes · A440").tag(CarrierPitchTuning.equalA440)
+                    Text("Notes · A432").tag(CarrierPitchTuning.equalA432)
+                    Text("Notes · custom A4").tag(CarrierPitchTuning.customA4Reference)
+                }
+                .pickerStyle(.menu)
+                if stage.tuning == .customA4Reference {
+                    numericField("A4 reference (Hz)", value: Binding(
+                        get: { stage.referenceA4Hz },
+                        set: { psychoacoustic.updateProgramStage(id: stageID, referenceA4Hz: $0) }))
+                        .accessibilityIdentifier("stage-a4-reference-\(index)")
+                }
+                if stage.tuning == .manualHz {
+                    numericField("Carrier (Hz)", value: Binding(
+                        get: { stage.carrierHz },
+                        set: { psychoacoustic.updateProgramStage(id: stageID, carrierHz: $0) }))
+                        .accessibilityIdentifier("stage-carrier-hz-\(index)")
+                } else {
+                    Picker("Pitch", selection: Binding<Int>(
+                        get: { stage.octave * 12 + stage.noteClass },
+                        set: { psychoacoustic.updateProgramStage(id: stageID, noteClass: $0 % 12, octave: $0 / 12) }
                     )) {
-                        ForEach(CarrierPitchTuning.allCases, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
+                        ForEach(0..<72, id: \.self) { pitch in
+                            if stage.supports(note: pitch % 12, octave: pitch / 12) {
+                                Text("\(CarrierPitchTuning.noteNames[pitch % 12])\(pitch / 12)")
+                                    .tag(pitch)
+                            }
                         }
                     }
                     .pickerStyle(.menu)
-                    .disabled(psychoacoustic.isPlaying)
-                    if stage.tuning == .customA4Reference {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Reference pitch · A4 (Hz)")
-                                .font(.subheadline)
-                            TextField("Custom A4 reference Hz",
-                                value: Binding<Double>(
-                                    get: { stage.referenceA4Hz },
-                                    set: { psychoacoustic.updateProgramStage(
-                                        id: stageID, referenceA4Hz: $0) }),
-                                format: .number.precision(.fractionLength(0...2)))
-                                .keyboardType(.decimalPad)
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(psychoacoustic.isPlaying)
-                                .accessibilityIdentifier("stage-a4-reference-\(index)")
-                            Text("The entire twelve-note equal-temperament scale follows this A4 setting. E.g., A4 = 432 Hz makes B4 ≈ 484.9 Hz.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                }
+                numericField("Beat difference (Hz)", value: Binding(
+                    get: { stage.beatHz },
+                    set: { psychoacoustic.updateProgramStage(id: stageID, beatHz: $0) }))
+                    .accessibilityIdentifier("stage-beat-hz-\(index)")
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading) {
+                        Text("Minutes").font(.caption).foregroundStyle(.secondary)
+                        TextField("Minutes", text: $durationMinutes)
+                            .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
                     }
-                    if stage.tuning == .manualHz {
-                        TextField("Left carrier (Hz)",
-                            value: Binding<Double>(
-                                get: { stage.carrierHz },
-                                set: { psychoacoustic.updateProgramStage(id: stageID, carrierHz: $0) }),
-                            format: .number.precision(.fractionLength(0...2)))
-                            .keyboardType(.decimalPad)
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(psychoacoustic.isPlaying)
-                            .accessibilityIdentifier("stage-carrier-hz-\(index)")
-                    } else {
-                        Picker("Musical note", selection: Binding<Int>(
-                            get: { stage.noteClass },
-                            set: { psychoacoustic.updateProgramStage(id: stageID, noteClass: $0) }
-                        )) {
-                            ForEach(0..<12, id: \.self) { pitchClass in
-                                Text(CarrierPitchTuning.noteNames[pitchClass]).tag(pitchClass)
-                                    .disabled(!stage.supports(note: pitchClass, octave: stage.octave))
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .disabled(psychoacoustic.isPlaying)
-                        Picker("Octave", selection: Binding<Int>(
-                            get: { stage.octave },
-                            set: { psychoacoustic.updateProgramStage(id: stageID, octave: $0) }
-                        )) {
-                            ForEach(0...5, id: \.self) { octave in
-                                Text("Octave \(octave)")
-                                    .tag(octave)
-                                    .disabled(!stage.supports(note: stage.noteClass, octave: octave))
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .disabled(psychoacoustic.isPlaying)
-                        Text("C0–C5 are listed; out-of-range notes (including C0/C1) are disabled. This renderer only supports audible 100–800 Hz carriers.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading) {
+                        Text("Seconds").font(.caption).foregroundStyle(.secondary)
+                        TextField("Seconds", text: $durationSeconds)
+                            .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
                     }
-                    TextField("Binaural difference (Hz)",
-                        value: Binding<Double>(
-                            get: { stage.beatHz },
-                            set: { psychoacoustic.updateProgramStage(id: stageID, beatHz: $0) }),
-                        format: .number.precision(.fractionLength(0...2)))
-                        .keyboardType(.decimalPad)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(psychoacoustic.isPlaying)
-                        .accessibilityIdentifier("stage-beat-hz-\(index)")
-                    LabeledContent("Left ear",
-                        value: String(format: "%.2f Hz", stage.carrierHz))
-                    LabeledContent("Right ear",
-                        value: String(format: "%.2f Hz", stage.carrierHz + stage.beatHz))
-                    LabeledContent("Stimulus band", value:
-                        PsychoacousticViewModel.bandLabel(for: stage.beatHz))
-                    Text("Delta / Theta / Alpha / Beta / Gamma describe the frequency difference, not your actual EEG state.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("Quartal tuning — coming soon")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("Remove stage", role: .destructive) {
-                        psychoacoustic.removeProgramStage(id: stageID)
+                    Button("Set") {
+                        guard let m = Int(durationMinutes), let sec = Int(durationSeconds),
+                              m >= 0, (0...59).contains(sec),
+                              m <= (Int.max - sec) / 60 else { return }
+                        psychoacoustic.updateProgramStage(id: stageID, durationSeconds: m * 60 + sec)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(psychoacoustic.isPlaying || psychoacoustic.editableStages.count <= 1)
-                    .accessibilityIdentifier("listening-stage-remove-\(index)")
+                    .disabled(!validDurationInput)
                 }
-                .padding(.vertical, 6)
-            } label: {
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text("Stage \(index + 1)")
-                            .font(.subheadline.bold())
-                        Spacer()
-                        Text(PsychoacousticViewModel.bandLabel(for: stage.beatHz))
-                            .font(.caption.bold())
-                    }
-                    Text(String(format: "%.1f Hz beat · %.2f Hz carrier · %d:%02d",
-                        stage.beatHz, stage.carrierHz,
-                        stage.durationSeconds / 60, stage.durationSeconds % 60))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                .onAppear { syncDuration(stage.durationSeconds) }
+                .onChange(of: stage.durationSeconds) { syncDuration($0) }
+                Text("\(stage.durationSeconds) total seconds · minimum 10")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(String(format: "L %.2f Hz · R %.2f Hz",
+                    stage.carrierHz, stage.carrierHz + stage.beatHz))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Button("Remove stage", role: .destructive) {
+                    psychoacoustic.removeProgramStage(id: stageID)
                 }
+                .buttonStyle(.bordered)
+                .disabled(psychoacoustic.editableStages.count <= 1)
+                .accessibilityIdentifier("listening-stage-remove-\(index)")
             }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private var validDurationInput: Bool {
+        guard let m = Int(durationMinutes), let sec = Int(durationSeconds),
+              m >= 0, (0...59).contains(sec),
+              m <= (Int.max - sec) / 60 else { return false }
+        return m * 60 + sec >= 10
+    }
+
+    private func syncDuration(_ total: Int) {
+        durationMinutes = String(total / 60)
+        durationSeconds = String(total % 60)
+    }
+
+    private func numericField(_ label: String, value: Binding<Double>) -> some View {
+        HStack {
+            Text(label).font(.subheadline)
+            Spacer()
+            TextField("Hz", value: value, format: .number.precision(.fractionLength(0...2)))
+                .keyboardType(.decimalPad)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 100)
+                .accessibilityLabel(label)
         }
     }
 }

@@ -192,6 +192,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         applyFrequencies()
         applyLayers()
         persist()
+        if isPlaying { scheduleStopIfNeeded() }
     }
 
     /// Exact session duration, allowing hours rather than only whole minutes.
@@ -237,10 +238,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         noteClass: Int? = nil, octave: Int? = nil,
         referenceA4Hz: Double? = nil
     ) {
-        guard !isPlaying, let index = editableStages.firstIndex(where: { $0.id == id }) else {
-            errorMessage = "Stop psychoacoustic audio to edit a stage."
-            return
-        }
+        guard let index = editableStages.firstIndex(where: { $0.id == id }) else { return }
         var updated = editableStages
         if let durationSeconds { updated[index].durationSeconds = durationSeconds }
         if let beatHz { updated[index].beatHz = beatHz }
@@ -268,10 +266,6 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     }
 
     func addProgramStage() {
-        guard !isPlaying else {
-            errorMessage = "Stop psychoacoustic audio to add a stage."
-            return
-        }
         var next = editableStages.last ??
             PsychoacousticProgramStage(durationMinutes: 5, beatHz: 6, carrierHz: 244)
         next.id = UUID()
@@ -288,7 +282,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     }
 
     func removeProgramStage(id: UUID) {
-        guard !isPlaying, editableStages.count > 1 else { return }
+        guard editableStages.count > 1 else { return }
         let revised = editableStages.filter { $0.id != id }
         guard PsychoacousticStageTimeline(stages: revised).isValid else { return }
         editableStages = revised
@@ -300,10 +294,6 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     /// Evenly divides the exact requested total duration over any number
     /// of stages, assigning one extra second to early stages if necessary.
     func setCustomSessionDuration(seconds: Int) {
-        guard !isPlaying else {
-            errorMessage = "Stop psychoacoustic audio before setting a new duration."
-            return
-        }
         guard seconds >= 10 else {
             errorMessage = "Custom sessions must be at least 10 seconds."
             return
@@ -324,16 +314,13 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         } else {
             customSessionSeconds = seconds
             UserDefaults.standard.set(seconds, forKey: "psycho.customDuration.v2")
+            if isPlaying { scheduleStopIfNeeded() }
         }
         persistWorkingSettings()
         errorMessage = nil
     }
 
     func chooseExperimentalProgram(_ program: ExperimentalListeningProgram?) {
-        guard !isPlaying else {
-            errorMessage = "Stop psychoacoustic audio before switching programs."
-            return
-        }
         if program == .threeStageArc &&
             !PsychoacousticStageTimeline(stages: editableStages).isValid {
             errorMessage = "Check your editable stage settings first."
@@ -360,6 +347,11 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         }
         errorMessage = nil
         persist()
+        if isPlaying {
+            applyFrequencies()
+            applyLayers()
+            scheduleStopIfNeeded()
+        }
     }
 
     private func syncFirstStageIfSelected() {
@@ -616,14 +608,15 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         // Monotonic deadline avoids cumulative Task.sleep drift and re-syncs
         // the visible countdown after a period with no foreground UI updates.
         // Changing duration intentionally starts a fresh interval, as before.
-        let duration = TimeInterval(configuredSessionSeconds)
         let startUptime = ProcessInfo.processInfo.systemUptime
-        remainingSeconds = duration
+        remainingSeconds = TimeInterval(configuredSessionSeconds)
         stopTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
                 guard self.isPlaying else { return }
                 let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startUptime)
+                // Re-read the duration so edits retain the running monotonic clock.
+                let duration = TimeInterval(self.configuredSessionSeconds)
                 let remaining = PsychoacousticSessionEnvelope.remaining(
                     elapsed: elapsed, duration: duration)
                 self.remainingSeconds = remaining
@@ -666,6 +659,9 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
                             fadeSeconds: TimeInterval(self.fadeDurationSeconds)
                         )))
                 } else {
+                    if self.fadeRemainingSeconds != nil {
+                        _ = self.graph.updatePsychoacousticOutputVolume(self.mixerLevel)
+                    }
                     self.fadeRemainingSeconds = nil
                 }
                 // Control-rate envelope for this initial prototype. True

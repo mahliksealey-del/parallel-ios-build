@@ -40,7 +40,7 @@ enum PsychoacousticAudioError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .headphonesRequired:
-            return "Connect wired headphones, a Bluetooth audio device, or car audio. Select the output first, then start the psychoacoustic engine."
+            return "Connect wired headphones, a USB audio adapter, a Bluetooth audio device, or car audio. Select the output first, then start the psychoacoustic engine."
         case .unsupportedAudioFormat:
             return "The audio route does not support the required stereo PCM format."
         case .memoryAllocation:
@@ -84,9 +84,9 @@ enum PsychoacousticOutputPolicy {
         portTypes: [AVAudioSession.Port], outputChannels: Int
     ) -> Bool {
         guard outputChannels >= 1 else { return false }
-        return portTypes.contains { port in
+        return !portTypes.isEmpty && portTypes.allSatisfy { port in
             switch port {
-            case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .carAudio:
+            case .headphones, .usbAudio, .lineOut, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .carAudio:
                 return true
             default:
                 return false
