@@ -16,7 +16,6 @@ struct ContentView: View {
     @Environment(\.openURL) private var openURL
     @State private var isDraggingTempo = false
     @State private var isDraggingCarrier = false
-    @State private var isDraggingBeat = false
     @State private var isDraggingPsychoGain = false
     // First-party channel trim is independent of the original per-source controls.
     @State private var showingMiniMixer = false
@@ -33,6 +32,18 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        model.resumeAll()
+                    } label: {
+                        Label(model.resumeCount > 0 ? "Resume All (\(model.resumeCount))" : "Play All",
+                              systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.resumeCount == 0 || model.state == .interrupted)
+                    .accessibilityIdentifier("resume-all-transports")
+                }
                 Section("Video wall · MediaMixer") {
                     VStack(spacing: 12) {
                         MediaSlotCard(
@@ -355,22 +366,14 @@ struct ContentView: View {
                         if !isDraggingCarrier && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
                     }
 
-                    LabeledContent("Beat / pulse rate",
-                                   value: "\(Int(psychoacoustic.beatHz)) Hz")
-                    Slider(value: Binding(
+                    BeatFrequencySelector(title: "Beat / pulse rate", value: Binding(
                         get: { psychoacoustic.beatHz },
-                        set: { psychoacoustic.activateQuickSound(); psychoacoustic.beatHz = $0 }
-                    ), in: 1...40, step: 1,
-                           onEditingChanged: { editing in
-                        isDraggingBeat = editing
-                        if !editing { psychoacoustic.applyFrequencies() }
-                    })
-                    .accessibilityLabel("Beat or pulse frequency")
-                    .onChange(of: psychoacoustic.beatHz) { _ in
-                        if !isDraggingBeat && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
-                    }
-                    LabeledContent("EEG band analogy",
-                                   value: psychoacoustic.bandLabel)
+                        set: {
+                            psychoacoustic.activateQuickSound()
+                            psychoacoustic.beatHz = $0
+                            psychoacoustic.applyFrequencies()
+                        }
+                    ))
                     Text("This labels the sound's frequency difference, not your measured brainwaves.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -795,6 +798,71 @@ private struct PsychoacousticSessionDurationEditor: View {
     }
 }
 
+/// Category-first selection keeps all existing 1–40 Hz values within reach.
+/// Fractional legacy entries remain selectable; the optional precision field
+/// preserves the original full-resolution editing capability.
+private struct BeatFrequencySelector: View {
+    let title: String
+    @Binding var value: Double
+    @State private var showPrecision = false
+
+    private var band: String { PsychoacousticViewModel.bandLabel(for: value) }
+    private let groups: [(String, ClosedRange<Int>)] = [
+        ("Delta", 1...3), ("Theta", 4...7), ("Alpha", 8...12),
+        ("Beta", 13...29), ("Gamma", 30...40)
+    ]
+
+    private var frequencies: [Int] {
+        Array(groups.first(where: {
+            PsychoacousticViewModel.bandLabel(for: Double($0.1.lowerBound)) == band
+        })?.1 ?? (1...40))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Frequency band", selection: Binding(
+                get: { band },
+                set: { selected in
+                    if let group = groups.first(where: { PsychoacousticViewModel.bandLabel(for: Double($0.1.lowerBound)) == selected }) {
+                        value = Double(group.1.lowerBound)
+                    }
+                }
+            )) {
+                ForEach(groups.indices, id: \.self) { index in
+                    let group = groups[index]
+                    Text("\(group.0) · \(group.1.lowerBound)–\(group.1.upperBound) Hz")
+                        .tag(PsychoacousticViewModel.bandLabel(for: Double(group.1.lowerBound)))
+                }
+            }
+            .pickerStyle(.menu)
+            Picker(title, selection: $value) {
+                if value.rounded() != value {
+                    Text("\(value, specifier: "%.2f") Hz · \(band)").tag(value)
+                }
+                ForEach(frequencies, id: \.self) { hz in
+                    Text("\(hz) Hz · \(PsychoacousticViewModel.bandLabel(for: Double(hz)))")
+                        .tag(Double(hz))
+                }
+            }
+            .pickerStyle(.menu)
+            DisclosureGroup("Fine adjustment", isExpanded: $showPrecision) {
+                HStack {
+                    Text("Exact Hz")
+                    Spacer()
+                    TextField("Hz", value: Binding(
+                        get: { value },
+                        set: { if $0.isFinite && (1...40).contains($0) { value = $0 } }
+                    ), format: .number.precision(.fractionLength(0...2)))
+                        .keyboardType(.decimalPad)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 100)
+                }
+            }
+        }
+    }
+}
+
 private struct PsychoacousticStageEditor: View {
     @ObservedObject var psychoacoustic: PsychoacousticViewModel
     let stageID: UUID
@@ -856,7 +924,7 @@ private struct PsychoacousticStageEditor: View {
                     }
                     .pickerStyle(.menu)
                 }
-                numericField(stage.generationMode == .isochronic ? "Pulse rate (Hz)" : "Beat difference (Hz)", value: Binding(
+                BeatFrequencySelector(title: stage.generationMode == .isochronic ? "Pulse rate" : "Beat difference", value: Binding(
                     get: { stage.beatHz },
                     set: { psychoacoustic.updateProgramStage(id: stageID, beatHz: $0) }))
                     .accessibilityIdentifier("stage-beat-hz-\(index)")

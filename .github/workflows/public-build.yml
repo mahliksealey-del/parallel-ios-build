@@ -15,6 +15,7 @@ on:
       - candidate/parallel-p6-psychoacoustic-workspace-2026-12-15
       - candidate/parallel-p6-1-audio-live-stages
       - candidate/parallel-p6-2-quick-sound-stage-modes
+      - candidate/parallel-p6-3-resume-all-beat-picker
 
 permissions:
   contents: read

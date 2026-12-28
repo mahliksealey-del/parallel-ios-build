@@ -19,6 +19,7 @@ final class MetronomeViewModel: ObservableObject {
         ClockRhythmMath.analyze(bpm: bpm, settings: clockSettings)
     }
     @Published private(set) var isPlaying = false
+    @Published private(set) var resumeCount = 0
     private var significantClockObserver: NSObjectProtocol?
 
     private let engine: MetronomeEngineProtocol
@@ -61,6 +62,7 @@ final class MetronomeViewModel: ObservableObject {
         try? engine.setClockSettings(clockSettings)
         try? engine.setGain(Float(gain))
         try? engine.setBoostedClicks(boostedClicks)
+        coordinator.onResumeChange = { [weak self] count in self?.resumeCount = count }
         coordinator.onStateChange = { [weak self] state in
             self?.state = state
             self?.refreshMetronomeState()
@@ -96,15 +98,19 @@ final class MetronomeViewModel: ObservableObject {
         if coordinator.userRequestedPlayback {
             coordinator.stop()
         } else {
-            clockSettings.sessionStartUnixSeconds = Date().timeIntervalSince1970
-            applySettings()
-            guard errorMessage == nil else { return }
+            if !coordinator.pendingResumeSources.contains(.metronome) {
+                clockSettings.sessionStartUnixSeconds = Date().timeIntervalSince1970
+                applySettings()
+                guard errorMessage == nil else { return }
+            }
             coordinator.start()
         }
         // state may remain .active throughout if a video keeps the shared
         // session alive; publish the metronome-specific transport explicitly.
         refreshMetronomeState()
     }
+
+    func resumeAll() { coordinator.resumeAll(); refreshMetronomeState() }
 
     func applyTempo() {
         do {

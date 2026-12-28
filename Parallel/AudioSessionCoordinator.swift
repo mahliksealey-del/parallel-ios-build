@@ -84,6 +84,11 @@ final class AudioSessionCoordinator {
     private let emergencyRouteDisarm: @Sendable () -> Void
     private var sources: [AudioSourceID: AudioPlaybackSource]
     private(set) var requestedSources: Set<AudioSourceID> = []
+    private(set) var pendingResumeSources: Set<AudioSourceID> = [] {
+        didSet { onResumeChange?(pendingResumeSources.count) }
+    }
+    private var resumeNeedsExternalOutput = false
+    var onResumeChange: ((Int) -> Void)?
     private var sessionActivated = false
     private var lastHadExternalOutput = false
     private(set) var state: AudioCoordinatorState = .inactive { didSet { onStateChange?(state) } }
@@ -134,6 +139,12 @@ final class AudioSessionCoordinator {
             return
         }
         guard !requestedSources.contains(id) else { return }
+        let wasPending = pendingResumeSources.contains(id)
+        // A disconnected external route must not turn a group resume into speaker playback.
+        if wasPending, resumeNeedsExternalOutput, !session.hasSupportedPsychoacousticOutput {
+            onSourceError?(id, "Reconnect headphones or Bluetooth before resuming.")
+            return
+        }
         requestedSources.insert(id)
 
         if state == .interrupted {
@@ -144,9 +155,10 @@ final class AudioSessionCoordinator {
         if sessionActivated {
             do {
                 try source.start(sampleRate: session.sampleRate)
+                pendingResumeSources.remove(id)
                 state = .active
             } catch {
-                source.stop()
+                if wasPending { source.pauseForResume() } else { source.stop() }
                 requestedSources.remove(id)
                 onSourceError?(id, error.localizedDescription)
             }
@@ -157,7 +169,9 @@ final class AudioSessionCoordinator {
     }
 
     func stopPlayback(for id: AudioSourceID) {
-        guard requestedSources.remove(id) != nil else { return }
+        let pending = pendingResumeSources.remove(id) != nil
+        let requested = requestedSources.remove(id) != nil
+        guard pending || requested else { return }
         sources[id]?.stop()
         guard requestedSources.isEmpty else { return }
         do {
@@ -166,6 +180,20 @@ final class AudioSessionCoordinator {
         } catch {
             state = .failed("Playback stopped, but the audio session could not deactivate: \(error.localizedDescription)")
         }
+    }
+
+    /// Explicitly resume only the interrupted sources, not empty slots,
+    /// completed videos, or transports the user deliberately stopped.
+    func resumeAll() {
+        guard state != .interrupted, !pendingResumeSources.isEmpty else { return }
+        guard !resumeNeedsExternalOutput || session.hasSupportedPsychoacousticOutput else {
+            state = .failed("Reconnect headphones or Bluetooth before resuming playback.")
+            return
+        }
+        for id in pendingResumeSources.sorted(by: { $0.sortKey < $1.sortKey }) {
+            requestPlayback(for: id)
+        }
+        if pendingResumeSources.isEmpty { resumeNeedsExternalOutput = false }
     }
 
     // Rebuild only the metronome audio graph for live tempo edits. Every
@@ -203,8 +231,12 @@ final class AudioSessionCoordinator {
 
     func interruptionEnded(shouldResume: Bool) {
         guard !requestedSources.isEmpty else { return }
+        if lastHadExternalOutput && !session.hasSupportedPsychoacousticOutput {
+            outputDeviceWasRemoved()
+            return
+        }
         guard shouldResume else {
-            for id in requestedSources { sources[id]?.stop() }
+            pendingResumeSources.formUnion(requestedSources)
             requestedSources.removeAll()
             sessionActivated = false
             state = .inactive
@@ -215,8 +247,10 @@ final class AudioSessionCoordinator {
 
     func outputDeviceWasRemoved() {
         emergencyRouteDisarm()
-        guard !requestedSources.isEmpty else { return }
-        for id in requestedSources { sources[id]?.stop() }
+        guard !requestedSources.isEmpty || !pendingResumeSources.isEmpty else { return }
+        resumeNeedsExternalOutput = true
+        pendingResumeSources.formUnion(requestedSources)
+        for id in requestedSources { sources[id]?.pauseForResume() }
         requestedSources.removeAll()
         try? deactivateSessionIfNeeded()
         state = .failed("Audio output disconnected. Playback stopped to reduce the risk of speaker fallback.")
@@ -299,9 +333,15 @@ final class AudioSessionCoordinator {
             for id in requestedSources.sorted(by: { $0.sortKey < $1.sortKey }) {
                 try sources[id]?.start(sampleRate: session.sampleRate)
             }
+            pendingResumeSources.subtract(requestedSources)
+            if pendingResumeSources.isEmpty { resumeNeedsExternalOutput = false }
             state = .active
         } catch {
-            for id in requestedSources { sources[id]?.stop() }
+            if recovery { pendingResumeSources.formUnion(requestedSources) }
+            for id in requestedSources {
+                if pendingResumeSources.contains(id) { sources[id]?.pauseForResume() }
+                else { sources[id]?.stop() }
+            }
             requestedSources.removeAll()
             try? deactivateSessionIfNeeded()
             state = .failed(error.localizedDescription)

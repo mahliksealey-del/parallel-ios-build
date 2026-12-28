@@ -443,6 +443,62 @@ final class ParallelTests: XCTestCase {
         XCTAssertEqual(fixture.coordinator.state, .active)
     }
 
+    func testResumeAllRestoresOnlyInterruptedSources() {
+        let f = makeFixture()
+        let first = FakeSource()
+        let stopped = FakeSource()
+        let psycho = FakeSource()
+        XCTAssertTrue(f.coordinator.register(first, for: .media(0)))
+        XCTAssertTrue(f.coordinator.register(stopped, for: .media(1)))
+        XCTAssertTrue(f.coordinator.register(psycho, for: .psychoacoustic))
+        f.coordinator.start()
+        f.coordinator.requestPlayback(for: .media(0))
+        f.coordinator.requestPlayback(for: .media(1))
+        f.coordinator.requestPlayback(for: .psychoacoustic)
+        f.coordinator.stopPlayback(for: .media(1))
+        f.coordinator.interruptionBegan()
+        f.coordinator.interruptionEnded(shouldResume: false)
+        XCTAssertEqual(f.coordinator.pendingResumeSources, [.metronome, .media(0), .psychoacoustic])
+        f.coordinator.resumeAll()
+        XCTAssertEqual(f.coordinator.requestedSources, [.metronome, .media(0), .psychoacoustic])
+        XCTAssertTrue(f.coordinator.pendingResumeSources.isEmpty)
+        XCTAssertEqual(first.startCount, 2)
+        XCTAssertEqual(stopped.startCount, 1)
+        XCTAssertEqual(psycho.startCount, 2)
+        XCTAssertEqual(f.graph.startCount, 2)
+    }
+
+    func testResumeAllRequiresReconnectedExternalRoute() {
+        let f = makeFixture()
+        f.coordinator.start()
+        f.session.hasSupportedPsychoacousticOutput = false
+        f.coordinator.outputDeviceWasRemoved()
+        f.coordinator.resumeAll()
+        XCTAssertEqual(f.graph.startCount, 1)
+        XCTAssertEqual(f.coordinator.pendingResumeSources, [.metronome])
+        f.session.hasSupportedPsychoacousticOutput = true
+        f.coordinator.routeChanged()
+        XCTAssertEqual(f.graph.startCount, 1)
+        f.coordinator.resumeAll()
+        XCTAssertEqual(f.graph.startCount, 2)
+        XCTAssertTrue(f.coordinator.pendingResumeSources.isEmpty)
+    }
+
+    func testPsychoacousticClockFreezesAcrossRepeatedInterruptions() {
+        var clock = PsychoacousticPlaybackClock()
+        clock.start(at: 100)
+        clock.pause(at: 145)
+        clock.pause(at: 200)
+        XCTAssertEqual(clock.elapsed(at: 300), 45)
+        let checkpoint = clock.elapsed(at: 300)
+        clock.start(at: 300, offset: checkpoint)
+        XCTAssertEqual(clock.elapsed(at: 320), 65)
+        clock.pause(at: 320)
+        XCTAssertEqual(clock.elapsed(at: 500), 65)
+        clock.reset()
+        XCTAssertEqual(clock.elapsed(at: 600), 0)
+    }
+
     func testInterruptionWithoutPermissionDoesNotResume() {
         let fixture = makeFixture()
         fixture.coordinator.start()

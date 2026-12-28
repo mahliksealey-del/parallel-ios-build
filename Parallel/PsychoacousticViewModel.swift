@@ -51,6 +51,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     private let graph: AudioGraphCoordinator
     private let sourceID = AudioSourceID.psychoacoustic
     private var stopTask: Task<Void, Never>?
+    private var sessionClock = PsychoacousticPlaybackClock()
     private var programCurrentCarrierHz: Double?
     private var mixerLevel = 1.0
 
@@ -202,6 +203,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     }
 
     func applyPreset(_ preset: Preset) {
+        sessionClock.reset()
         selectedProgram = nil
         programCurrentBeatHz = nil
         whiteNoise = 0
@@ -231,6 +233,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
 
     func applySessionTimer() {
         guard selectedProgram == nil else { return }
+        sessionClock.reset()
         customSessionSeconds = nil
         UserDefaults.standard.removeObject(forKey: "psycho.customDuration.v2")
         persistWorkingSettings()
@@ -336,6 +339,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
             errorMessage = "The reference listening program keeps its published five-minute timing. Select Editable sequence for custom timing."
             return
         } else {
+            sessionClock.reset()
             customSessionSeconds = seconds
             UserDefaults.standard.set(seconds, forKey: "psycho.customDuration.v2")
             if isPlaying { scheduleStopIfNeeded() }
@@ -350,6 +354,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
             errorMessage = "Check your editable stage settings first."
             return
         }
+        sessionClock.reset()
         selectedProgram = program
         programCurrentBeatHz = nil
         if let program {
@@ -408,6 +413,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     func loadCustomSequence(id: UUID) {
         guard !isPlaying, let saved = savedSequences.first(where: { $0.id == id }),
               PsychoacousticStageTimeline(stages: saved.stages).isValid else { return }
+        sessionClock.reset()
         editableStages = saved.stages
         selectedProgram = .threeStageArc
         customSessionSeconds = nil
@@ -508,6 +514,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     private func restoreSoundSettings(_ settings: PsychoacousticSoundSettings) {
         guard settings.isValid, let restoredMode = PsychoacousticMode(rawValue: settings.modeRaw)
         else { return }
+        sessionClock.reset()
         carrierHz = settings.carrierHz
         beatHz = settings.beatHz
         gain = settings.gain
@@ -573,7 +580,20 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     }
 
     func start(sampleRate: Double) throws {
+        let elapsed = sessionClock.elapsed(at: ProcessInfo.processInfo.systemUptime)
         syncFirstStageIfSelected(force: true)
+        if let program = selectedProgram, elapsed > 0 {
+            if program == .threeStageArc {
+                let timeline = PsychoacousticStageTimeline(stages: editableStages)
+                if let carriers = timeline.carriers(elapsed: elapsed) {
+                    carrierHz = carriers.left; beatHz = carriers.beat
+                }
+                if let resumedMode = timeline.generationMode(elapsed: elapsed) { mode = resumedMode }
+            } else {
+                let carriers = program.carriers(progress: elapsed / 300)
+                carrierHz = carriers.left; beatHz = carriers.beat
+            }
+        }
         guard parametersAreValid else { throw PsychoacousticAudioError.invalidParameters }
         guard PsychoacousticOutputPolicy.supportedExternalOutput() else {
             throw PsychoacousticAudioError.headphonesRequired
@@ -586,18 +606,32 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         )
         isPlaying = true
         errorMessage = nil
-        scheduleStopIfNeeded()
+        scheduleStopIfNeeded(resumingAt: elapsed)
     }
 
     func stop() {
+        sessionClock.reset()
         cancelSessionClock()
         graph.stopPsychoacoustic()
         isPlaying = false
     }
 
-    func markInterrupted() { stop() }
+    func pauseForResume() {
+        sessionClock.pause(at: ProcessInfo.processInfo.systemUptime)
+        stopTask?.cancel()
+        stopTask = nil
+        graph.stopPsychoacoustic()
+        isPlaying = false
+        if configuredSessionSeconds > 0 {
+            remainingSeconds = PsychoacousticSessionEnvelope.remaining(
+                elapsed: sessionClock.elapsed(at: ProcessInfo.processInfo.systemUptime),
+                duration: TimeInterval(configuredSessionSeconds))
+        }
+    }
 
-    func markRecovering() { stop() }
+    func markInterrupted() { pauseForResume() }
+
+    func markRecovering() { pauseForResume() }
 
     private var parametersAreValid: Bool {
         carrierHz.isFinite && (100...800).contains(carrierHz)
@@ -625,22 +659,27 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         programCurrentCarrierHz = nil
     }
 
-    private func scheduleStopIfNeeded() {
+    private func scheduleStopIfNeeded(resumingAt offset: TimeInterval = 0) {
         cancelSessionClock()
         // The psycho source owns this node. Do not affect the metronome/video paths.
-        _ = graph.updatePsychoacousticOutputVolume(mixerLevel)
+        let duration = TimeInterval(configuredSessionSeconds)
+        let remaining = PsychoacousticSessionEnvelope.remaining(elapsed: offset, duration: duration)
+        let initialLevel = duration > 0 && remaining <= TimeInterval(fadeDurationSeconds)
+            ? mixerLevel * Double(PsychoacousticSessionEnvelope.gain(remaining: remaining, fadeSeconds: TimeInterval(fadeDurationSeconds)))
+            : mixerLevel
+        _ = graph.updatePsychoacousticOutputVolume(initialLevel)
+        sessionClock.start(at: ProcessInfo.processInfo.systemUptime, offset: offset)
         guard isPlaying, configuredSessionSeconds > 0 else { return }
 
         // Monotonic deadline avoids cumulative Task.sleep drift and re-syncs
         // the visible countdown after a period with no foreground UI updates.
         // Changing duration intentionally starts a fresh interval, as before.
-        let startUptime = ProcessInfo.processInfo.systemUptime
-        remainingSeconds = TimeInterval(configuredSessionSeconds)
+        remainingSeconds = remaining
         stopTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
                 guard self.isPlaying else { return }
-                let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startUptime)
+                let elapsed = self.sessionClock.elapsed(at: ProcessInfo.processInfo.systemUptime)
                 // Re-read the duration so edits retain the running monotonic clock.
                 let duration = TimeInterval(self.configuredSessionSeconds)
                 let remaining = PsychoacousticSessionEnvelope.remaining(
@@ -730,6 +769,24 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
 /// Original deterministic raised-cosine control envelope. It attenuates the
 /// existing psychoacoustic mixer (tone + all noise layers) as one composite.
 /// It is not a claim of sample-accurate multi-AVPlayer synchronization.
+/// In-memory monotonic playback clock: interruptions do not consume session time.
+struct PsychoacousticPlaybackClock {
+    private var offset: TimeInterval = 0
+    private var startedAt: TimeInterval?
+    func elapsed(at uptime: TimeInterval) -> TimeInterval {
+        offset + (startedAt.map { max(0, uptime - $0) } ?? 0)
+    }
+    mutating func start(at uptime: TimeInterval, offset: TimeInterval = 0) {
+        self.offset = max(0, offset)
+        startedAt = uptime
+    }
+    mutating func pause(at uptime: TimeInterval) {
+        offset = elapsed(at: uptime)
+        startedAt = nil
+    }
+    mutating func reset() { offset = 0; startedAt = nil }
+}
+
 enum PsychoacousticSessionEnvelope {
     static let fadeSeconds: TimeInterval = 10
 

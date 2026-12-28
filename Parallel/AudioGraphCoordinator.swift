@@ -10,6 +10,12 @@ protocol AudioPlaybackSource: AnyObject {
     func stop()
     func markInterrupted()
     func markRecovering()
+    func pauseForResume()
+}
+
+extension AudioPlaybackSource {
+    /// Default transports retain their own position when stopped.
+    func pauseForResume() { stop() }
 }
 
 @MainActor
