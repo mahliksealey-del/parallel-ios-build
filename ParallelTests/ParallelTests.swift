@@ -832,6 +832,31 @@ final class ParallelTests: XCTestCase {
         XCTAssertEqual(ParallelCountdownFormatter.clock(.nan), "00:00")
     }
 
+    func testStageModeBoundariesAndLegacyMigration() throws {
+        var first = PsychoacousticProgramStage(durationMinutes: 1, beatHz: 10)
+        var second = PsychoacousticProgramStage(durationMinutes: 1, beatHz: 8)
+        let third = PsychoacousticProgramStage(durationMinutes: 1, beatHz: 6)
+        first.generationMode = .isochronic
+        second.generationMode = .monaural
+        let timeline = PsychoacousticStageTimeline(stages: [first, second, third])
+        XCTAssertEqual(timeline.generationMode(elapsed: 0), .isochronic)
+        XCTAssertEqual(timeline.generationMode(elapsed: 59.99), .isochronic)
+        XCTAssertEqual(timeline.generationMode(elapsed: 60), .monaural)
+        XCTAssertEqual(timeline.generationMode(elapsed: 120), .binaural)
+        XCTAssertEqual(timeline.generationMode(elapsed: 180), .binaural)
+        XCTAssertNil(timeline.generationMode(elapsed: .nan))
+        let redistributed = try XCTUnwrap(timeline.distributedEvenly(over: 90))
+        XCTAssertEqual(redistributed.map(\.generationMode), [.isochronic, .monaural, .binaural])
+        let encoded = try JSONEncoder().encode(first)
+        let decoded = try JSONDecoder().decode(PsychoacousticProgramStage.self, from: encoded)
+        XCTAssertEqual(decoded, first)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "generationMode")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try JSONDecoder().decode(PsychoacousticProgramStage.self,
+                                               from: legacyData).generationMode, .binaural)
+    }
+
     func testNamedSequenceLibraryRoundTripsStageIDsAndPitchTuning() throws {
         var stage = PsychoacousticProgramStage(durationMinutes: 7, beatHz: 6.5, carrierHz: 440)
         stage.tuning = .equalA440

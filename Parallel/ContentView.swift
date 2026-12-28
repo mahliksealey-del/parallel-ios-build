@@ -289,7 +289,8 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     Spacer()
                     Button(psychoacoustic.isPlaying ? "Stop" : "Play") {
-                        psychoacoustic.togglePlayback()
+                        if psychoWorkspaceTab == 0 { psychoacoustic.toggleQuickPlayback() }
+                        else { psychoacoustic.togglePlayback() }
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("psycho-workspace-transport")
@@ -328,33 +329,43 @@ struct ContentView: View {
 
     private var psychoSoundPage: some View {
         Form {
-                Section("PsychoacousticEngine") {
+                Section("Quick sound") {
+                    if psychoacoustic.selectedProgram != nil {
+                        Text("A program is selected. Editing these settings switches to Quick Sound without stopping playback.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Use Quick Sound") { psychoacoustic.activateQuickSound() }
+                            .buttonStyle(.bordered)
+                    }
                     Text("Works with wired headphones, Bluetooth speakers/headsets and car audio. True binaural ear separation requires stereo headphones; car or mono playback may not produce a binaural illusion. No medical effects are implied.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
-                    LabeledContent("Left carrier",
+                    LabeledContent(psychoacoustic.mode == .binaural ? "Left carrier" : "Carrier",
                                    value: "\(Int(psychoacoustic.carrierHz)) Hz")
-                    Slider(value: $psychoacoustic.carrierHz, in: 100...800, step: 1,
+                    Slider(value: Binding(
+                        get: { psychoacoustic.carrierHz },
+                        set: { psychoacoustic.activateQuickSound(); psychoacoustic.carrierHz = $0 }
+                    ), in: 100...800, step: 1,
                            onEditingChanged: { editing in
                         isDraggingCarrier = editing
                         if !editing { psychoacoustic.applyFrequencies() }
                     })
                     .accessibilityLabel("Left carrier frequency")
-                    .disabled(psychoacoustic.selectedProgram != nil)
                     .onChange(of: psychoacoustic.carrierHz) { _ in
                         if !isDraggingCarrier && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
                     }
 
-                    LabeledContent("Binaural difference",
+                    LabeledContent("Beat / pulse rate",
                                    value: "\(Int(psychoacoustic.beatHz)) Hz")
-                    Slider(value: $psychoacoustic.beatHz, in: 1...40, step: 1,
+                    Slider(value: Binding(
+                        get: { psychoacoustic.beatHz },
+                        set: { psychoacoustic.activateQuickSound(); psychoacoustic.beatHz = $0 }
+                    ), in: 1...40, step: 1,
                            onEditingChanged: { editing in
                         isDraggingBeat = editing
                         if !editing { psychoacoustic.applyFrequencies() }
                     })
-                    .accessibilityLabel("Binaural frequency difference")
-                    .disabled(psychoacoustic.selectedProgram != nil)
+                    .accessibilityLabel("Beat or pulse frequency")
                     .onChange(of: psychoacoustic.beatHz) { _ in
                         if !isDraggingBeat && psychoacoustic.selectedProgram == nil { psychoacoustic.applyFrequencies() }
                     }
@@ -364,13 +375,13 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    Picker("Generation mode", selection: $psychoacoustic.mode) {
+                    Picker("Generation mode", selection: Binding(
+                        get: { psychoacoustic.mode }, set: { psychoacoustic.setQuickMode($0) }
+                    )) {
                         Text("Binaural · separate ears").tag(PsychoacousticMode.binaural)
                         Text("Monaural · mixed tones").tag(PsychoacousticMode.monaural)
                         Text("Isochronic · pulsed tone").tag(PsychoacousticMode.isochronic)
                     }
-                    .onChange(of: psychoacoustic.mode) { _ in psychoacoustic.applyLayers() }
-                    .disabled(psychoacoustic.selectedProgram != nil)
                     Text(psychoacoustic.mode == .binaural
                          ? "Left/right carriers are separate in stereo. On car speakers or mono Bluetooth, the audio plays but the binaural illusion may not be heard; try monaural or isochronic mode."
                          : psychoacoustic.mode == .monaural
@@ -378,8 +389,10 @@ struct ContentView: View {
                          : "Both ears receive a smoothly gated tone at the selected pulse rate.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    LabeledContent("Right carrier",
-                                   value: "\(Int(psychoacoustic.carrierHz + psychoacoustic.beatHz)) Hz")
+                    if psychoacoustic.mode != .isochronic {
+                        LabeledContent(psychoacoustic.mode == .binaural ? "Right carrier" : "Second tone",
+                                       value: "\(Int(psychoacoustic.carrierHz + psychoacoustic.beatHz)) Hz")
+                    }
 
                     LabeledContent("Psychoacoustic level",
                                    value: "\(Int(psychoacoustic.gain * 100))%")
@@ -398,13 +411,13 @@ struct ContentView: View {
                     Button(psychoacoustic.isPlaying
                            ? "Stop Psychoacoustic Audio"
                            : "Start Psychoacoustic Audio") {
-                        psychoacoustic.togglePlayback()
+                        psychoacoustic.toggleQuickPlayback()
                     }
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("psychoacoustic-transport")
                     LabeledContent("Status", value: psychoacoustic.isPlaying
-                                   ? "Playing in stereo headphones" : "Stopped")
+                                   ? "Playing" : "Stopped")
                 }
 
                 Section("Scientific evidence") {
@@ -462,12 +475,16 @@ struct ContentView: View {
 
     private var psychoSessionPage: some View {
         Form {
-                Section("Presets and session") {
+                Section("Quick sound presets") {
                     HStack {
                         Button("Focus") { psychoacoustic.applyPreset(.focus) }
                         Button("Calm") { psychoacoustic.applyPreset(.calm) }
                         Button("Rest") { psychoacoustic.applyPreset(.rest) }
                     }
+                    .buttonStyle(.bordered)
+                }
+                Section("Session timing") {
+                    LabeledContent("Source", value: psychoacoustic.selectedProgram?.label ?? "Quick sound")
                     if psychoacoustic.selectedProgram == nil {
                         if let custom = psychoacoustic.customSessionSeconds {
                             LabeledContent("Custom duration",
@@ -476,18 +493,29 @@ struct ContentView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Picker("Stop after", selection: $psychoacoustic.sessionMinutes) {
-                        Text("Manual").tag(0)
-                        Text("5 minutes").tag(5)
-                        Text("15 minutes").tag(15)
-                        Text("30 minutes").tag(30)
-                    }
-                    .onChange(of: psychoacoustic.sessionMinutes) { _ in
-                        psychoacoustic.applySessionTimer()
-                    }
+                        Picker("Stop after", selection: Binding(
+                            get: { psychoacoustic.customSessionSeconds == nil ? psychoacoustic.sessionMinutes : -1 },
+                            set: { value in
+                                guard value >= 0 else { return }
+                                psychoacoustic.sessionMinutes = value
+                                psychoacoustic.applySessionTimer()
+                            }
+                        )) {
+                            if psychoacoustic.customSessionSeconds != nil { Text("Custom").tag(-1) }
+                            Text("Manual").tag(0)
+                            Text("5 minutes").tag(5)
+                            Text("15 minutes").tag(15)
+                            Text("30 minutes").tag(30)
+                        }
                     } else {
                         LabeledContent("Program length", value:
                             Self.formatCountdown(TimeInterval(psychoacoustic.configuredSessionSeconds)))
+                    }
+                    if psychoacoustic.selectedProgram == nil || psychoacoustic.selectedProgram == .threeStageArc {
+                        PsychoacousticSessionDurationEditor(psychoacoustic: psychoacoustic)
+                    } else {
+                        Text("Reference program timing is fixed. Choose an editable sequence to change duration.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Picker("End fade", selection: $psychoacoustic.fadeDurationSeconds) {
                         Text("5 seconds").tag(5)
@@ -616,7 +644,7 @@ private struct PsychoacousticProgramEditor: View {
                         in: .whitespacesAndNewlines).isEmpty)
                 }
                 .accessibilityIdentifier("listening-sequence-save")
-                Text("No fixed stage-count or 30-minute limit. Every stage can specify its own carrier and binaural difference. Longer sequences use more device resources.")
+                Text("No fixed stage-count or 30-minute limit. Every stage can specify its own generation mode, carrier and beat or pulse rate. Longer sequences use more device resources.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -681,7 +709,7 @@ private struct PsychoacousticProgramEditor: View {
                 Text(durationError).font(.caption).foregroundStyle(.red)
             }
             if let difference = psychoacoustic.programCurrentBeatHz {
-                LabeledContent("Current binaural difference",
+                LabeledContent("Current beat / pulse rate",
                     value: String(format: "%.2f Hz", difference))
                 LabeledContent("Current stimulus band", value:
                     PsychoacousticViewModel.bandLabel(for: difference))
@@ -716,6 +744,57 @@ private struct PsychoacousticProgramEditor: View {
     }
 }
 
+private struct PsychoacousticSessionDurationEditor: View {
+    @ObservedObject var psychoacoustic: PsychoacousticViewModel
+    @State private var hours = "0"
+    @State private var minutes = "5"
+    @State private var seconds = "0"
+
+    private var total: Int? {
+        guard let h = Int(hours), let m = Int(minutes), let s = Int(seconds),
+              h >= 0, h < (Int.max - 3599) / 3600,
+              (0...59).contains(m), (0...59).contains(s) else { return nil }
+        return h * 3600 + m * 60 + s
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Custom duration").font(.headline)
+            HStack {
+                TextField("Hours", text: $hours).keyboardType(.numberPad)
+                    .accessibilityLabel("Custom hours")
+                Text("h")
+                TextField("Minutes", text: $minutes).keyboardType(.numberPad)
+                    .accessibilityLabel("Custom minutes")
+                Text("m")
+                TextField("Seconds", text: $seconds).keyboardType(.numberPad)
+                    .accessibilityLabel("Custom seconds")
+                Text("s")
+            }
+            .textFieldStyle(.roundedBorder)
+            Button(psychoacoustic.selectedProgram == .threeStageArc
+                   ? "Set total & distribute stages" : "Set custom timer") {
+                if let total { psychoacoustic.setCustomSessionDuration(seconds: total) }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled((total ?? 0) < 10)
+            Text(psychoacoustic.selectedProgram == .threeStageArc
+                 ? "At least 10 seconds per stage. Live changes preserve elapsed time."
+                 : "Changing a quick timer starts a new countdown without stopping audio.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { sync() }
+        .onChange(of: psychoacoustic.configuredSessionSeconds) { _ in sync() }
+    }
+
+    private func sync() {
+        let total = psychoacoustic.configuredSessionSeconds
+        hours = String(total / 3600)
+        minutes = String((total % 3600) / 60)
+        seconds = String(total % 60)
+    }
+}
+
 private struct PsychoacousticStageEditor: View {
     @ObservedObject var psychoacoustic: PsychoacousticViewModel
     let stageID: UUID
@@ -732,6 +811,16 @@ private struct PsychoacousticStageEditor: View {
                     Text(PsychoacousticViewModel.bandLabel(for: stage.beatHz))
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Picker("Generation mode", selection: Binding(
+                    get: { stage.generationMode },
+                    set: { psychoacoustic.updateProgramStage(id: stageID, generationMode: $0) }
+                )) {
+                    Text("Binaural").tag(PsychoacousticMode.binaural)
+                    Text("Monaural").tag(PsychoacousticMode.monaural)
+                    Text("Isochronic").tag(PsychoacousticMode.isochronic)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("stage-mode-\(index)")
                 Picker("Pitch input", selection: Binding<CarrierPitchTuning>(
                     get: { stage.tuning },
                     set: { psychoacoustic.updateProgramStage(id: stageID, tuning: $0) }
@@ -767,7 +856,7 @@ private struct PsychoacousticStageEditor: View {
                     }
                     .pickerStyle(.menu)
                 }
-                numericField("Beat difference (Hz)", value: Binding(
+                numericField(stage.generationMode == .isochronic ? "Pulse rate (Hz)" : "Beat difference (Hz)", value: Binding(
                     get: { stage.beatHz },
                     set: { psychoacoustic.updateProgramStage(id: stageID, beatHz: $0) }))
                     .accessibilityIdentifier("stage-beat-hz-\(index)")
@@ -795,8 +884,9 @@ private struct PsychoacousticStageEditor: View {
                 .onChange(of: stage.durationSeconds) { syncDuration($0) }
                 Text("\(stage.durationSeconds) total seconds · minimum 10")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(String(format: "L %.2f Hz · R %.2f Hz",
-                    stage.carrierHz, stage.carrierHz + stage.beatHz))
+                Text(stage.generationMode == .isochronic
+                     ? String(format: "Tone %.2f Hz · Pulse %.2f Hz", stage.carrierHz, stage.beatHz)
+                     : String(format: "Tones %.2f / %.2f Hz", stage.carrierHz, stage.carrierHz + stage.beatHz))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Button("Remove stage", role: .destructive) {
                     psychoacoustic.removeProgramStage(id: stageID)

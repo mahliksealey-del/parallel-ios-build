@@ -51,6 +51,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     private let graph: AudioGraphCoordinator
     private let sourceID = AudioSourceID.psychoacoustic
     private var stopTask: Task<Void, Never>?
+    private var programCurrentCarrierHz: Double?
     private var mixerLevel = 1.0
 
     init(graph: AudioGraphCoordinator, coordinator: AudioSessionCoordinator) {
@@ -105,6 +106,28 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         }
         precondition(coordinator.register(self, for: sourceID),
                      "Psychoacoustic source was already registered.")
+    }
+
+    /// Sound is a quick-session workspace. Editing it disengages the program,
+    /// without stopping the transport or changing any saved stage.
+    func activateQuickSound() {
+        guard selectedProgram != nil else { return }
+        if let current = programCurrentCarrierHz, let beat = programCurrentBeatHz {
+            carrierHz = current
+            beatHz = beat
+        }
+        chooseExperimentalProgram(nil)
+    }
+
+    func setQuickMode(_ next: PsychoacousticMode) {
+        activateQuickSound()
+        mode = next
+        applyLayers()
+    }
+
+    func toggleQuickPlayback() {
+        if !isPlaying { activateQuickSound() }
+        togglePlayback()
     }
 
     func togglePlayback() {
@@ -236,10 +259,11 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         id: UUID, durationSeconds: Int? = nil, beatHz: Double? = nil,
         carrierHz: Double? = nil, tuning: CarrierPitchTuning? = nil,
         noteClass: Int? = nil, octave: Int? = nil,
-        referenceA4Hz: Double? = nil
+        referenceA4Hz: Double? = nil, generationMode: PsychoacousticMode? = nil
     ) {
         guard let index = editableStages.firstIndex(where: { $0.id == id }) else { return }
         var updated = editableStages
+        if let generationMode { updated[index].generationMode = generationMode }
         if let durationSeconds { updated[index].durationSeconds = durationSeconds }
         if let beatHz { updated[index].beatHz = beatHz }
         if let tuning { updated[index].tuning = tuning }
@@ -332,13 +356,13 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
             customSessionSeconds = nil
             if program == .threeStageArc {
                 sessionMinutes = 5 // display fallback; actual runtime uses stage seconds
-                syncFirstStageIfSelected()
+                syncFirstStageIfSelected(force: true)
             } else {
                 sessionMinutes = 5
                 carrierHz = program.initialLeftHz
                 beatHz = program.initialBeatHz
+                mode = .binaural
             }
-            mode = .binaural
             whiteNoise = 0
             pinkNoise = 0
             brownNoise = 0
@@ -354,10 +378,12 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         }
     }
 
-    private func syncFirstStageIfSelected() {
-        guard selectedProgram == .threeStageArc, let first = editableStages.first else { return }
+    private func syncFirstStageIfSelected(force: Bool = false) {
+        guard selectedProgram == .threeStageArc, let first = editableStages.first,
+              force || !isPlaying else { return }
         carrierHz = first.carrierHz
         beatHz = first.beatHz
+        mode = first.generationMode
     }
 
     /// Saves user-authored sequences separately from published reference programs.
@@ -385,7 +411,6 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         editableStages = saved.stages
         selectedProgram = .threeStageArc
         customSessionSeconds = nil
-        mode = .binaural
         syncFirstStageIfSelected()
         persistEditableStages()
         errorMessage = nil
@@ -504,8 +529,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
             sessionMinutes = 5
             customSessionSeconds = nil
         } else if selectedProgram == .threeStageArc {
-            syncFirstStageIfSelected()
-            mode = .binaural
+            syncFirstStageIfSelected(force: true)
             customSessionSeconds = nil
         }
         programCurrentBeatHz = nil
@@ -549,6 +573,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
     }
 
     func start(sampleRate: Double) throws {
+        syncFirstStageIfSelected(force: true)
         guard parametersAreValid else { throw PsychoacousticAudioError.invalidParameters }
         guard PsychoacousticOutputPolicy.supportedExternalOutput() else {
             throw PsychoacousticAudioError.headphonesRequired
@@ -597,6 +622,7 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
         remainingSeconds = nil
         fadeRemainingSeconds = nil
         programCurrentBeatHz = nil
+        programCurrentCarrierHz = nil
     }
 
     private func scheduleStopIfNeeded() {
@@ -632,9 +658,19 @@ final class PsychoacousticViewModel: ObservableObject, AudioPlaybackSource {
                             return
                         }
                         settings = stageSettings
+                        if remaining > 0, let nextMode = timeline.generationMode(elapsed: elapsed),
+                           self.mode != nextMode {
+                            guard self.graph.updatePsychoacousticMode(nextMode) else {
+                                self.errorMessage = "Program mode transition could not be queued."
+                                self.session?.stopPlayback(for: self.sourceID)
+                                return
+                            }
+                            self.mode = nextMode
+                        }
                     } else {
                         settings = program.carriers(progress: elapsed / duration)
                     }
+                    self.programCurrentCarrierHz = settings.left
                     self.programCurrentBeatHz = settings.beat
                     if program != .steadySix && remaining > 0 {
                         guard self.graph.updatePsychoacousticFrequencies(
@@ -836,6 +872,7 @@ struct PsychoacousticProgramStage: Codable, Equatable, Identifiable {
     var durationSeconds: Int
     var beatHz: Double
     var carrierHz: Double
+    var generationMode: PsychoacousticMode = .binaural
     var tuning: CarrierPitchTuning = .manualHz
     var noteClass: Int = 9
     var octave: Int = 3
@@ -866,7 +903,7 @@ struct PsychoacousticProgramStage: Codable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, durationSeconds, beatHz, carrierHz, tuning, noteClass, octave, referenceA4Hz
+        case id, durationSeconds, beatHz, carrierHz, tuning, noteClass, octave, referenceA4Hz, generationMode
     }
 
     init(from decoder: Decoder) throws {
@@ -875,6 +912,8 @@ struct PsychoacousticProgramStage: Codable, Equatable, Identifiable {
         durationSeconds = try values.decode(Int.self, forKey: .durationSeconds)
         beatHz = try values.decode(Double.self, forKey: .beatHz)
         carrierHz = try values.decode(Double.self, forKey: .carrierHz)
+        let modeRaw = try values.decodeIfPresent(String.self, forKey: .generationMode)
+        generationMode = modeRaw.flatMap(PsychoacousticMode.init(rawValue:)) ?? .binaural
         let legacyRaw = try values.decodeIfPresent(String.self, forKey: .tuning)
         tuning = (legacyRaw == "naturalFiveLimitC" ? .equalA432 :
             (legacyRaw.flatMap(CarrierPitchTuning.init(rawValue:)) ?? .manualHz))
@@ -899,6 +938,7 @@ struct PsychoacousticProgramStage: Codable, Equatable, Identifiable {
         try values.encode(durationSeconds, forKey: .durationSeconds)
         try values.encode(beatHz, forKey: .beatHz)
         try values.encode(carrierHz, forKey: .carrierHz)
+        try values.encode(generationMode.rawValue, forKey: .generationMode)
         try values.encode(tuning, forKey: .tuning)
         try values.encode(noteClass, forKey: .noteClass)
         try values.encode(octave, forKey: .octave)
@@ -945,6 +985,18 @@ struct PsychoacousticStageTimeline {
             stage.durationSeconds = perStage + (index < remainder ? 1 : 0)
             return stage
         }
+    }
+
+    /// Mode changes at the exact stage boundary; pitch retains its existing glide.
+    func generationMode(elapsed: TimeInterval) -> PsychoacousticMode? {
+        guard let durationSeconds, elapsed.isFinite else { return nil }
+        let clamped = min(max(0, elapsed), Double(durationSeconds))
+        var end = 0.0
+        for (index, stage) in stages.enumerated() {
+            end += Double(stage.durationSeconds)
+            if clamped < end || index == stages.count - 1 { return stage.generationMode }
+        }
+        return nil
     }
 
     func carriers(elapsed: TimeInterval) -> (left: Double, right: Double, beat: Double)? {
